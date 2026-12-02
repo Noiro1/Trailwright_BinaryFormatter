@@ -17,6 +17,7 @@ namespace Trailwright.Format;
 ///  * identifier = protobuf StructureSaveIdentifierProto (not compressed)
 ///  * meta = Smaz-compressed protobuf StructureMetaDataProto
 /// </summary>
+
 public sealed class BlueprintContainer
 {
     public RgbaImage Image { get; set; }
@@ -118,7 +119,60 @@ public sealed class BlueprintContainer
         return (1, creator, sb, ids, ms);
     }
 
-    public static byte[] BuildHeader(uint version, string creator, int structureSize, int idSize, int metaSize)
+    public static byte[] BuildLegacyHeader(uint version, string creator, int structureSize, int idSize, int metaSize)
+{
+    var ms = new MemoryStream();
+    void W(params byte[] b) => ms.Write(b, 0, b.Length);
+
+    // SerializationHeaderRecord: 0x00, root id 1, header id -1, major 1, minor 0
+    W(0x00);
+    W(0x01, 0x00, 0x00, 0x00);
+    W(0xFF, 0xFF, 0xFF, 0xFF);
+    W(0x01, 0x00, 0x00, 0x00, 0x00);
+
+    // BinaryLibrary (0x0C): library id, null-terminated assembly name
+    W(0x0C);
+    W(0x02, 0x00, 0x00, 0x00);
+    W(Encoding.UTF8.GetBytes("Trailmakers\0"));
+
+    // ClassWithMembersAndTypes (0x05):
+    //   class name (7-bit len + bytes), member count, member names, binary types, library id
+    var className = Encoding.UTF8.GetBytes("SaveGameInPNGInfo");
+    W(0x05);
+    W((byte)className.Length); W(className);
+    W(0x05); // five members
+
+    void MemberName(string s) { var b = Encoding.UTF8.GetBytes(s); W((byte)b.Length); W(b); }
+    MemberName("version");
+    MemberName("creator");
+    MemberName("structureByteSize");
+    MemberName("structureIdentifierSize");
+    MemberName("structureMetaByteSize");
+    // binary type per member: Primitive=0 (with PrimitiveTypeEnum), String=1, Class=2, ...
+    W(0x00, 0x08);            // version: Primitive, Int32 (8)
+    W(0x01);                  // creator: String
+    W(0x00, 0x08);            // structureByteSize: Primitive, Int32
+    W(0x00, 0x08);            // structureIdentifierSize: Primitive, Int32
+    W(0x00, 0x08);            // structureMetaByteSize: Primitive, Int32
+    W(0x02, 0x00, 0x00, 0x00); // library id 2
+
+    // Member values
+    W(BitConverter.GetBytes((int)version));   // version as Int32
+    // creator as BinaryObjectString
+    var cb = Encoding.UTF8.GetBytes(creator);
+    W(0x06);
+    W(0x03, 0x00, 0x00, 0x00); // object id
+    W((byte)cb.Length); W(cb);
+    W(BitConverter.GetBytes(structureSize));
+    W(BitConverter.GetBytes(idSize));
+    W(BitConverter.GetBytes(metaSize));
+
+    // MessageEnd
+    W(0x0B);
+    return ms.ToArray();
+}
+
+    /*public static byte[] BuildHeader(uint version, string creator, int structureSize, int idSize, int metaSize)
     {
         var m = new ProtoMessage();
         m.SetInt(1, version);
@@ -127,7 +181,7 @@ public sealed class BlueprintContainer
         m.SetInt(4, idSize);
         m.SetInt(5, metaSize);
         return [8, .. m.ToBytes()];
-    }
+    }*/
 
     /// <summary>How many data bytes the picture can hold (3 per transparent pixel, minus the length pixel).</summary>
     public static int Capacity(RgbaImage img)
@@ -142,7 +196,7 @@ public sealed class BlueprintContainer
     {
         var structure = Lz4Frame.Encode(StructureRaw);
         var meta = Smaz.Compress(MetaRaw);
-        var header = BuildHeader(Version, Creator, structure.Length, IdentifierRaw.Length, meta.Length);
+        var header = BuildLegacyHeader(Version, Creator, structure.Length, IdentifierRaw.Length, meta.Length);
         int headerPadded = (header.Length + 2) / 3 * 3;
         int need = headerPadded + structure.Length + IdentifierRaw.Length + meta.Length;
         var img = Image.Clone();
